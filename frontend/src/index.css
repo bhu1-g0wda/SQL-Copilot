@@ -171,7 +171,8 @@ h1, h2, h3, h4 {
 }
 
 .main-content {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 35fr) minmax(0, 75fr);
   flex: 1;
   min-height: 0;
   overflow: hidden;
@@ -179,7 +180,7 @@ h1, h2, h3, h4 {
 
 .sidebar {
   display: flex;
-  flex: 0 0 auto;
+  min-width: 0;
   flex-direction: column;
   overflow-x: hidden;
   overflow-y: auto;
@@ -198,32 +199,6 @@ h1, h2, h3, h4 {
   font-weight: 600;
   letter-spacing: 0;
   text-transform: none;
-}
-
-.resize-handle {
-  z-index: 2;
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  background: var(--bg-base);
-  transition: background var(--transition);
-}
-
-.resize-handle:hover {
-  background: #e6ebed;
-}
-
-.resize-handle--vertical {
-  width: 7px;
-  cursor: col-resize;
-}
-
-.resize-handle__grip {
-  width: 2px;
-  height: 24px;
-  border-radius: 2px;
-  background: #c4cdd2;
 }
 
 .schema-browser {
@@ -374,42 +349,131 @@ h1, h2, h3, h4 {
   padding: 8px 0;
 }
 
-.schema-relationship {
+.schema-graph-legend {
   display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 10px 14px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px 10px;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.schema-graph-scroll {
+  overflow-x: auto;
+  padding: 0 12px 8px;
+}
+
+.schema-graph-canvas {
+  position: relative;
+}
+
+.schema-graph-edges {
+  position: absolute;
+  z-index: 0;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.schema-graph-edge {
+  fill: none;
+  stroke: #66868d;
+  stroke-width: 1.6;
+}
+
+#schema-graph-arrow path {
+  fill: #66868d;
+}
+
+.schema-graph-node {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  width: 190px;
+  overflow: hidden;
+  border: 1px solid #cbd5d9;
+  border-radius: 5px;
+  background: #fff;
+  box-shadow: 0 2px 5px rgba(31, 48, 55, 0.08);
+}
+
+.schema-graph-node-header {
+  display: flex;
+  height: 32px;
+  box-sizing: border-box;
+  align-items: center;
+  gap: 7px;
+  padding: 0 9px;
   border-bottom: 1px solid var(--border-subtle);
+  background: #f6f8f9;
+  color: #61767d;
 }
 
-.schema-relationship-endpoint {
-  display: flex;
+.schema-graph-node-header strong {
   min-width: 0;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.schema-relationship-endpoint strong {
-  overflow-wrap: anywhere;
+  overflow: hidden;
   color: var(--text-primary);
   font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.schema-relationship-endpoint span {
-  overflow-wrap: anywhere;
-  color: var(--text-muted);
+.schema-graph-field {
+  display: flex;
+  height: 24px;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 8px;
+  border-bottom: 1px solid #edf0f2;
+  color: #52616b;
   font-family: var(--font-mono);
   font-size: 10px;
 }
 
-.schema-relationship-arrow {
-  display: flex;
+.schema-graph-field:last-child {
+  border-bottom: 0;
+}
+
+.schema-graph-field > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.schema-graph-badges {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 3px;
+}
+
+.schema-graph-badge {
+  display: inline-flex;
+  min-width: 17px;
+  height: 14px;
+  box-sizing: border-box;
   align-items: center;
-  gap: 4px;
-  color: var(--text-muted);
-  font-size: 10px;
+  justify-content: center;
+  padding: 0 3px;
+  border-radius: 3px;
+  font-family: var(--font-sans);
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.schema-graph-badge.pk {
+  background: #edf5f0;
+  color: #46765b;
+}
+
+.schema-graph-badge.fk {
+  background: #edf3f6;
+  color: #4c7282;
 }
 
 .schema-empty {
@@ -1748,14 +1812,13 @@ h1, h2, h3, h4 {
   }
 
   .main-content {
+    display: flex;
     flex-direction: column;
     overflow: visible;
   }
 
   .sidebar {
-    width: 100% !important;
-    min-width: 0 !important;
-    max-width: none !important;
+    width: 100%;
     overflow: visible;
   }
 
@@ -1765,10 +1828,6 @@ h1, h2, h3, h4 {
 
   .schema-tree {
     max-height: none;
-  }
-
-  .resize-handle {
-    display: none;
   }
 
   .workspace {

@@ -4,6 +4,7 @@ import {
   executeRawSQL,
   generateSQL,
   refreshDatabaseSchema,
+  disconnectSession,
   type ConnectionParams,
   type GenerateResponse,
   type SchemaInfo,
@@ -56,9 +57,6 @@ function isWriteConfirmationRequired(err: unknown): boolean {
     && (detail as { code?: unknown }).code === 'WRITE_CONFIRMATION_REQUIRED'
 }
 
-const SIDEBAR_MIN  = 200
-const SIDEBAR_MAX  = 560
-const SIDEBAR_DEFAULT = 300
 const QUERY_HISTORY_KEY = 'sql-copilot-query-history'
 const SAVED_QUERIES_KEY = 'sql-copilot-saved-queries'
 const QUERY_HISTORY_LIMIT = 100
@@ -85,46 +83,6 @@ interface ConfirmModal {
   resolve: (ok: boolean) => void
 }
 
-// ── Generic drag-resize hook ─────────────────────────────────────────────────
-function useHorizontalResize(initial: number) {
-  const [width, setWidth] = useState(initial)
-  const dragging = useRef(false)
-  const startX   = useRef(0)
-  const startW   = useRef(initial)
-
-  const onMouseDown = useCallback((e: React.MouseEvent) => {
-    e.preventDefault()
-    dragging.current = true
-    startX.current   = e.clientX
-    startW.current   = width
-    document.body.style.cursor    = 'col-resize'
-    document.body.style.userSelect = 'none'
-  }, [width])
-
-  useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      if (!dragging.current) return
-      const delta = e.clientX - startX.current
-      const next  = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, startW.current + delta))
-      setWidth(next)
-    }
-    const onUp = () => {
-      if (!dragging.current) return
-      dragging.current = false
-      document.body.style.cursor    = ''
-      document.body.style.userSelect = ''
-    }
-    window.addEventListener('mousemove', onMove)
-    window.addEventListener('mouseup',   onUp)
-    return () => {
-      window.removeEventListener('mousemove', onMove)
-      window.removeEventListener('mouseup',   onUp)
-    }
-  }, [])
-
-  return { width, onMouseDown }
-}
-
 // ── App ──────────────────────────────────────────────────────────────────────
 function App() {
   const [connection,   setConnection]   = useState<ConnectionParams | null>(null)
@@ -142,6 +100,8 @@ function App() {
   const [schemaRefreshError, setSchemaRefreshError] = useState<string | null>(null)
   const [schemaInsertion, setSchemaInsertion] = useState<SchemaInsertion | null>(null)
   const schemaInsertionId = useRef(0)
+  const connectionGeneration = useRef(0)
+  const [workspaceResetKey, setWorkspaceResetKey] = useState(0)
   const [queryHistory, setQueryHistory] = useState<QueryRecord[]>(
     () => readQueryRecords(QUERY_HISTORY_KEY),
   )
@@ -152,9 +112,6 @@ function App() {
   // Undo stack — each entry is the SQL needed to reverse a prior DML operation
   const [undoStack, setUndoStack] = useState<{ sql: string; label: string }[]>([])
 
-  // Resizable panels
-  const sidebar = useHorizontalResize(SIDEBAR_DEFAULT)
-
   useEffect(() => {
     window.localStorage.setItem(QUERY_HISTORY_KEY, JSON.stringify(queryHistory))
   }, [queryHistory])
@@ -163,16 +120,46 @@ function App() {
     window.localStorage.setItem(SAVED_QUERIES_KEY, JSON.stringify(savedQueries))
   }, [savedQueries])
 
+  const handleConnectionChange = useCallback(() => {
+    connectionGeneration.current += 1
+    void disconnectSession()
+    setConnection(null)
+    setSchema(null)
+    setResult(null)
+    setIsNLResult(true)
+    setLoading(false)
+    setError(null)
+    if (confirm) confirm.resolve(false)
+    setConfirm(null)
+    setPendingSQL('')
+    setSqlPreview(null)
+    setReadOnlyMode(true)
+    setSchemaRefreshing(false)
+    setSchemaRefreshError(null)
+    setSchemaInsertion(null)
+    setUndoStack([])
+    setQueryMode('nl')
+    setWorkspaceResetKey((key) => key + 1)
+  }, [confirm])
+
   const handleConnect = useCallback((params: ConnectionParams, dbSchema: SchemaInfo) => {
+    connectionGeneration.current += 1
     // Strip password from React state — credentials are held server-side via session_id
     const { password: _pw, ...safeParams } = params
     setConnection(safeParams as ConnectionParams)
     setSchema(dbSchema)
     setResult(null)
     setSqlPreview(null)
+    setLoading(false)
+    setSchemaRefreshing(false)
     setReadOnlyMode(true)
     setSchemaRefreshError(null)
     setError(null)
+    setPendingSQL('')
+    setSchemaInsertion(null)
+    setUndoStack([])
+    setQueryMode('nl')
+    setWorkspaceResetKey((key) => key + 1)
   }, [])
 
   const askConfirmation = (sql: string): Promise<boolean> =>
@@ -223,6 +210,7 @@ function App() {
 
   const handleSubmit = async (q: string, mode: 'nl' | 'sql') => {
     if (!connection) return
+    const generation = connectionGeneration.current
     setError(null)
     setResult(null)
     setSqlPreview(null)
@@ -231,43 +219,51 @@ function App() {
     try {
       if (mode === 'nl') {
         const generated = await generateSQL(q, schema ?? undefined)
+        if (generation !== connectionGeneration.current) return
         setSqlPreview({ ...generated, prompt: q })
       } else {
         const res = await executeWithSafety(q, readOnlyMode)
+        if (generation !== connectionGeneration.current) return
         if (res) acceptResult(res, 'sql', res.sql)
       }
     } catch (err: unknown) {
-      setError(extractError(err))
+      if (generation === connectionGeneration.current) setError(extractError(err))
     } finally {
-      setLoading(false)
+      if (generation === connectionGeneration.current) setLoading(false)
     }
   }
 
   const handleRunSqlPreview = async () => {
     if (!connection || !sqlPreview) return
+    const generation = connectionGeneration.current
     setError(null)
     setLoading(true)
     try {
       const res = await executeWithSafety(sqlPreview.sql, readOnlyMode)
+      if (generation !== connectionGeneration.current) return
       if (!res) return
       acceptResult(res, 'nl', sqlPreview.prompt)
       setSqlPreview(null)
     } catch (err: unknown) {
-      setError(extractError(err))
+      if (generation === connectionGeneration.current) setError(extractError(err))
     } finally {
-      setLoading(false)
+      if (generation === connectionGeneration.current) setLoading(false)
     }
   }
 
   const handleRefreshSchema = async () => {
+    const generation = connectionGeneration.current
     setSchemaRefreshing(true)
     setSchemaRefreshError(null)
     try {
-      setSchema(await refreshDatabaseSchema())
+      const nextSchema = await refreshDatabaseSchema()
+      if (generation === connectionGeneration.current) setSchema(nextSchema)
     } catch (err: unknown) {
-      setSchemaRefreshError(extractError(err))
+      if (generation === connectionGeneration.current) {
+        setSchemaRefreshError(extractError(err))
+      }
     } finally {
-      setSchemaRefreshing(false)
+      if (generation === connectionGeneration.current) setSchemaRefreshing(false)
     }
   }
 
@@ -288,6 +284,7 @@ function App() {
   // Pop the top of the undo stack and execute it
   const handleRevert = async () => {
     if (!connection || undoStack.length === 0) return
+    const generation = connectionGeneration.current
     const top = undoStack[undoStack.length - 1]
     setUndoStack((prev) => prev.slice(0, -1))
     setError(null)
@@ -295,16 +292,23 @@ function App() {
     try {
       const res = await executeWithSafety(top.sql, readOnlyMode)
       if (!res) {
-        setUndoStack((prev) => [...prev, top])
+        if (generation === connectionGeneration.current) {
+          setUndoStack((prev) => [...prev, top])
+        }
         return
       }
+      if (generation !== connectionGeneration.current) return
       acceptResult({ ...res, sql: top.sql }, 'sql', top.label, false)
     } catch (err: unknown) {
-      setError(`Revert failed: ${extractError(err)}`)
+      if (generation === connectionGeneration.current) {
+        setError(`Revert failed: ${extractError(err)}`)
+      }
       // Put the entry back so user can try again
-      setUndoStack((prev) => [...prev, top])
+      if (generation === connectionGeneration.current) {
+        setUndoStack((prev) => [...prev, top])
+      }
     } finally {
-      setLoading(false)
+      if (generation === connectionGeneration.current) setLoading(false)
     }
   }
 
@@ -343,16 +347,16 @@ function App() {
       {/* ── Main ────────────────────────────────────────────────────────── */}
       <div className="main-content">
 
-        {/* ── Sidebar (resizable width) ──────────────────────────────────── */}
+        {/* ── Sidebar (fixed 35:75 layout ratio) ─────────────────────────── */}
         <aside
           className="sidebar"
-          style={{ width: sidebar.width, minWidth: sidebar.width, maxWidth: sidebar.width }}
           aria-label="Database connection and schema"
         >
           <div className="sidebar-section">
             <h3>Connection</h3>
             <ConnectionForm
               onConnect={handleConnect}
+              onConnectionChange={handleConnectionChange}
               isConnected={isConnected}
               currentConnection={connection}
             />
@@ -361,6 +365,7 @@ function App() {
             <h3>Schema {schema && `(${Object.keys(schema).length} tables)`}</h3>
           </div>
           <SchemaViewer
+            key={workspaceResetKey}
             schema={schema}
             refreshing={schemaRefreshing}
             refreshError={schemaRefreshError}
@@ -369,24 +374,13 @@ function App() {
           />
         </aside>
 
-        {/* ── Horizontal drag handle ──────────────────────────────────────── */}
-        <div
-          className="resize-handle resize-handle--vertical"
-          onMouseDown={sidebar.onMouseDown}
-          title="Drag to resize sidebar"
-          role="separator"
-          aria-label="Resize sidebar"
-          aria-orientation="vertical"
-        >
-          <div className="resize-handle__grip" />
-        </div>
-
         {/* ── Workspace ──────────────────────────────────────────────────── */}
         <main className="workspace" id="main-workspace" aria-label="Query workspace">
 
           {/* Query Input (fixed height) */}
           <div className="query-panel">
             <QueryInput
+              key={workspaceResetKey}
               mode={queryMode}
               onModeChange={setQueryMode}
               onSubmit={handleSubmit}

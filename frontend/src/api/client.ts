@@ -118,9 +118,10 @@ export const generateSQL = async (
  * Disconnect: invalidate the server-side session.
  */
 export const disconnectSession = async (): Promise<void> => {
-  if (!_sessionId) return
-  await api.delete(`/session/${_sessionId}`).catch(() => { /* best-effort */ })
+  const sessionId = _sessionId
   _sessionId = null
+  if (!sessionId) return
+  await api.delete(`/session/${sessionId}`).catch(() => { /* best-effort */ })
 }
 
 /**

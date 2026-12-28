@@ -5,6 +5,7 @@ import { connectToDatabase } from '../api/client'
 
 interface ConnectionFormProps {
   onConnect: (params: ConnectionParams, schema: SchemaInfo) => void
+  onConnectionChange: () => void
   isConnected: boolean
   currentConnection: ConnectionParams | null
 }
@@ -15,7 +16,12 @@ const DB_DEFAULTS: Record<string, { port: number; placeholder: string }> = {
   sqlite:     { port: 0,    placeholder: '/path/to/database.db' },
 }
 
-export function ConnectionForm({ onConnect, isConnected, currentConnection }: ConnectionFormProps) {
+export function ConnectionForm({
+  onConnect,
+  onConnectionChange,
+  isConnected,
+  currentConnection,
+}: ConnectionFormProps) {
   const initialDbType = currentConnection?.db_type ?? 'postgresql'
   const [dbType,   setDbType]   = useState(initialDbType)
   const [host,     setHost]     = useState(currentConnection?.host       ?? 'localhost')
@@ -32,9 +38,33 @@ export function ConnectionForm({ onConnect, isConnected, currentConnection }: Co
   const isSQLite = dbType === 'sqlite'
 
   const handleDbTypeChange = (t: string) => {
+    if (t === dbType) return
     setDbType(t)
+    setHost('')
+    setDatabase('')
+    setUsername('')
+    setPassword('')
+    setShowPass(false)
     setPort(DB_DEFAULTS[t]?.port?.toString() ?? '')
     setError(null)
+    onConnectionChange()
+  }
+
+  const handleDatabaseChange = (value: string) => {
+    if (isConnected && currentConnection?.database !== value) {
+      setHost('')
+      setPort(DB_DEFAULTS[dbType]?.port?.toString() ?? '')
+      setUsername('')
+      setPassword('')
+      setShowPass(false)
+      onConnectionChange()
+    }
+    setDatabase(value)
+    setError(null)
+  }
+
+  const invalidateConnection = () => {
+    if (isConnected) onConnectionChange()
   }
 
   const handleConnect = async (e: React.FormEvent) => {
@@ -73,6 +103,7 @@ export function ConnectionForm({ onConnect, isConnected, currentConnection }: Co
           id="db-type-select"
           className="form-select"
           value={dbType}
+          disabled={loading}
           onChange={(e) => handleDbTypeChange(e.target.value)}
         >
           <option value="postgresql">PostgreSQL</option>
@@ -92,7 +123,8 @@ export function ConnectionForm({ onConnect, isConnected, currentConnection }: Co
           type="text"
           placeholder={isSQLite ? '/path/to/db.sqlite' : 'my_database'}
           value={database}
-          onChange={(e) => setDatabase(e.target.value)}
+          disabled={loading}
+          onChange={(e) => handleDatabaseChange(e.target.value)}
           required
         />
       </div>
@@ -109,7 +141,12 @@ export function ConnectionForm({ onConnect, isConnected, currentConnection }: Co
                 type="text"
                 placeholder="localhost"
                 value={host}
-                onChange={(e) => setHost(e.target.value)}
+                disabled={loading}
+                onChange={(e) => {
+                  invalidateConnection()
+                  setHost(e.target.value)
+                  setError(null)
+                }}
               />
             </div>
             <div className="form-group">
@@ -121,7 +158,12 @@ export function ConnectionForm({ onConnect, isConnected, currentConnection }: Co
                 inputMode="numeric"
                 placeholder={DB_DEFAULTS[dbType]?.port?.toString()}
                 value={port}
-                onChange={(e) => setPort(e.target.value)}
+                disabled={loading}
+                onChange={(e) => {
+                  invalidateConnection()
+                  setPort(e.target.value)
+                  setError(null)
+                }}
               />
             </div>
           </div>
@@ -135,7 +177,12 @@ export function ConnectionForm({ onConnect, isConnected, currentConnection }: Co
               type="text"
               placeholder="postgres"
               value={username}
-              onChange={(e) => setUsername(e.target.value)}
+              disabled={loading}
+              onChange={(e) => {
+                invalidateConnection()
+                setUsername(e.target.value)
+                setError(null)
+              }}
             />
           </div>
 
@@ -149,11 +196,17 @@ export function ConnectionForm({ onConnect, isConnected, currentConnection }: Co
                 type={showPass ? 'text' : 'password'}
                 placeholder="••••••••"
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                disabled={loading}
+                onChange={(e) => {
+                  invalidateConnection()
+                  setPassword(e.target.value)
+                  setError(null)
+                }}
                 style={{ paddingRight: 36 }}
               />
               <button
                 type="button"
+                disabled={loading}
                 onClick={() => setShowPass((p) => !p)}
                 style={{
                   position: 'absolute',

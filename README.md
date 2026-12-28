@@ -14,7 +14,7 @@ An AI-powered SQL assistant that converts natural language to SQL using **Gemini
 - 🔒 **Safer execution** — read-only mode by default, review generated SQL before running, and confirm write queries
 - 🔄 **Mode toggle** — switch between Natural Language and Raw SQL mode
 - 🔐 **Session-based connections** — credentials sent once on connect, never in subsequent requests
-- ↔️ **Resizable sidebar** with a fixed-height query editor
+- ↔️ **Fixed 35:75 sidebar/workspace layout** with a fixed-height query editor
 
 ---
 
