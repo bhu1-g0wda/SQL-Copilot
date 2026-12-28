@@ -96,13 +96,17 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-**Configure your API key:**
+**Configure your API key locally** (from the `backend` directory):
 
-Open `backend\.env` and set your key:
+Copy `.env.example` to `.env` and set your key in `.env`:
 
+```powershell
+Copy-Item .env.example .env
 ```
-GEMINI_API_KEY=YOUR_API_KEY_HERE
-```
+
+The `.env` file is excluded from Git. Never commit your real key.
+
+For deployment, add `GEMINI_API_KEY` to your hosting provider's **backend service** environment variables/secrets, then redeploy. Do not add it to frontend/Vite variables; anything bundled into React is public.
 
 ---
 
@@ -244,9 +248,9 @@ Refreshes the active session's table and column metadata.
 
 | Variable | Required | Description |
 |---|---|---|
-| `GEMINI_API_KEY` | ✅ Yes | Your Gemini API key from Google AI Studio |
+| `GEMINI_API_KEY` | ✅ Yes | Your Gemini API key from Google AI Studio. Set it in `backend\.env` locally or in the backend host's secret settings. |
 
-The `.env` file lives at `backend\.env` and is excluded from version control by `.gitignore`.
+The local `.env` file lives at `backend\.env` and is excluded from version control by `.gitignore`. `backend\.env.example` is a safe template without a real key.
 
 ---
 

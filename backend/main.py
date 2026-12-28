@@ -25,7 +25,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-gemini_client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+gemini_api_key = os.getenv("GEMINI_API_KEY")
+if not gemini_api_key:
+    raise RuntimeError(
+        "GEMINI_API_KEY is required. Set it in the backend environment or backend/.env."
+    )
+
+gemini_client = genai.Client(api_key=gemini_api_key)
 
 # ── Session store ────────────────────────────────────────────────────────────
 # Maps session_id → {"url": str, "schema": dict, "db_type": str, "expires": float}
