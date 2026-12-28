@@ -1,10 +1,10 @@
 # SQL Copilot ⚡
 
-An AI-powered SQL assistant that converts natural language to SQL using **Gemini 2.5 Pro**, with a light database-workbench UI and a FastAPI backend.
+An AI-powered SQL assistant that converts natural language to SQL using **Gemini Helium** (`gemini-helium`), with a light database-workbench UI and a FastAPI backend.
 
 ## Features
 
-- 🤖 **Natural language → SQL** — powered by Gemini 2.5 Pro
+- 🤖 **Natural language → SQL** — powered by Gemini Helium (`gemini-helium`)
 - 🗄️ **Multi-database support** — PostgreSQL, MySQL, SQLite
 - 🌳 **Schema explorer** — search tables and columns, refresh metadata, and insert names into the SQL editor
 - 🔍 **Syntax-highlighted SQL** display with one-click copy
@@ -14,7 +14,6 @@ An AI-powered SQL assistant that converts natural language to SQL using **Gemini
 - 🔒 **Safer execution** — read-only mode by default, review generated SQL before running, and confirm write queries
 - 🔄 **Mode toggle** — switch between Natural Language and Raw SQL mode
 - 🔐 **Session-based connections** — credentials sent once on connect, never in subsequent requests
-- ↔️ **Fixed 35:75 sidebar/workspace layout** with a fixed-height query editor
 
 ---
 
@@ -259,7 +258,7 @@ The local `.env` file lives at `backend\.env` and is excluded from version contr
 | Layer | Technology |
 |---|---|
 | Backend | FastAPI + Uvicorn |
-| AI | Google Gemini 2.5 Pro (google-genai SDK) |
+| AI | Google Gemini Helium (`gemini-helium`, google-genai SDK) |
 | Database | SQLAlchemy + psycopg2 / pymysql |
 | Frontend | React 18 + TypeScript + Vite |
 | Styling | Vanilla CSS (dark design system) |
@@ -282,7 +281,7 @@ Credentials travel over the wire **only once** — in the `POST /api/connect` re
 
 ### Response Time
 
-Based on Gemini 2.5 Pro's thinking model. Times include the full round-trip: API → Gemini → SQL execution → response.
+The estimates below are historical Gemini 2.5 Pro estimates, not measured Gemini Helium results. Run the benchmark with the current model to measure actual latency.
 
 | Query Type | Expected Response Time |
 |---|---|
@@ -299,7 +298,7 @@ Based on Gemini 2.5 Pro's thinking model. Times include the full round-trip: API
 
 ### SQL Accuracy
 
-Expected accuracy of generated SQL by difficulty tier (Gemini 2.5 Pro on real-world schemas):
+These are historical Gemini 2.5 Pro estimates, not measured Gemini Helium results. Run the benchmark with the current model to measure actual accuracy.
 
 | Tier | Expected Accuracy | Notes |
 |---|---|---|

@@ -462,14 +462,14 @@ Rules:
 6. If the request is ambiguous, make a reasonable assumption and generate the best SQL you can.
 """
     response = gemini_client.models.generate_content(
-        model="gemini-2.5-pro",
+        model="gemini-helium",
         contents=natural_language,
         config=genai_types.GenerateContentConfig(
             system_instruction=system_prompt,
             max_output_tokens=8192,
         ),
     )
-    # response.text may be None with Gemini 2.5 Pro thinking; fall back to parts
+    # response.text may be None; fall back to candidate text parts.
     raw = response.text
     if raw is None:
         parts = [p.text for p in response.candidates[0].content.parts if hasattr(p, "text") and p.text]
