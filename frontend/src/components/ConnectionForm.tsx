@@ -40,7 +40,7 @@ export function ConnectionForm({
   const handleDbTypeChange = (t: string) => {
     if (t === dbType) return
     setDbType(t)
-    setHost('')
+    setHost(t === 'sqlite' ? '' : 'localhost')
     setDatabase('')
     setUsername('')
     setPassword('')
@@ -141,6 +141,7 @@ export function ConnectionForm({
                 type="text"
                 placeholder="localhost"
                 value={host}
+                required
                 disabled={loading}
                 onChange={(e) => {
                   invalidateConnection()
