@@ -56,6 +56,12 @@ export interface ConnectResponse {
   message: string
 }
 
+export interface GenerateResponse {
+  success: boolean
+  sql: string
+  is_read_only: boolean
+}
+
 export interface QueryResponse {
   success: boolean
   sql: string
@@ -77,6 +83,25 @@ export const connectToDatabase = async (
 ): Promise<ConnectResponse> => {
   const { data } = await api.post<ConnectResponse>('/connect', params)
   _sessionId = data.session_id   // store — never send credentials again
+  return data
+}
+
+export const refreshDatabaseSchema = async (): Promise<SchemaInfo> => {
+  const { data } = await api.post<{ success: boolean; schema: SchemaInfo }>('/schema/refresh', {
+    session_id: _sessionId,
+  })
+  return data.schema
+}
+
+export const generateSQL = async (
+  query: string,
+  schemaInfo?: SchemaInfo,
+): Promise<GenerateResponse> => {
+  const { data } = await api.post<GenerateResponse>('/generate', {
+    session_id: _sessionId,
+    natural_language_query: query,
+    ...(schemaInfo ? { schema_info: schemaInfo } : {}),
+  })
   return data
 }
 
@@ -113,10 +138,14 @@ export const queryNaturalLanguage = async (
 export const executeRawSQL = async (
   sql: string,
   _connection: ConnectionParams,   // kept for backward compat; session_id used instead
+  readOnlyMode = true,
+  writeConfirmed = false,
 ): Promise<QueryResponse> => {
   const { data } = await api.post<QueryResponse>('/execute', {
     session_id: _sessionId,
     sql,
+    read_only_mode: readOnlyMode,
+    write_confirmed: writeConfirmed,
   })
   return data
 }

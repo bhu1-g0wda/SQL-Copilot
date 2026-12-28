@@ -16,10 +16,11 @@ const DB_DEFAULTS: Record<string, { port: number; placeholder: string }> = {
 }
 
 export function ConnectionForm({ onConnect, isConnected, currentConnection }: ConnectionFormProps) {
-  const [dbType,   setDbType]   = useState(currentConnection?.db_type   ?? 'postgresql')
+  const initialDbType = currentConnection?.db_type ?? 'postgresql'
+  const [dbType,   setDbType]   = useState(initialDbType)
   const [host,     setHost]     = useState(currentConnection?.host       ?? 'localhost')
   const [port,     setPort]     = useState<string>(
-    currentConnection?.port?.toString() ?? '5432',
+    currentConnection?.port?.toString() ?? DB_DEFAULTS[initialDbType]?.port.toString() ?? '',
   )
   const [database, setDatabase] = useState(currentConnection?.database  ?? '')
   const [username, setUsername] = useState(currentConnection?.username  ?? '')
@@ -115,8 +116,9 @@ export function ConnectionForm({ onConnect, isConnected, currentConnection }: Co
               <label className="form-label" htmlFor="port-input">Port</label>
               <input
                 id="port-input"
-                className="form-input"
+                className="form-input port-input"
                 type="number"
+                inputMode="numeric"
                 placeholder={DB_DEFAULTS[dbType]?.port?.toString()}
                 value={port}
                 onChange={(e) => setPort(e.target.value)}

@@ -1,13 +1,24 @@
 import { useState } from 'react'
-import { Database, ChevronRight, Key, Link } from 'lucide-react'
+import { Copy, Database, ChevronRight, Key, Link, RefreshCw, Search } from 'lucide-react'
 import type { SchemaInfo } from '../api/client'
 
 interface SchemaViewerProps {
   schema: SchemaInfo | null
+  refreshing: boolean
+  refreshError: string | null
+  onRefresh: () => void
+  onInsertName: (name: string) => void
 }
 
-export function SchemaViewer({ schema }: SchemaViewerProps) {
+export function SchemaViewer({
+  schema,
+  refreshing,
+  refreshError,
+  onRefresh,
+  onInsertName,
+}: SchemaViewerProps) {
   const [openTables, setOpenTables] = useState<Set<string>>(new Set())
+  const [search, setSearch] = useState('')
 
   const toggleTable = (name: string) => {
     setOpenTables((prev) => {
@@ -18,31 +29,70 @@ export function SchemaViewer({ schema }: SchemaViewerProps) {
     })
   }
 
-  if (!schema) {
-    return (
-      <div className="schema-empty">
-        <div className="schema-empty-icon">🗄️</div>
-        <p>Connect to a database to explore its schema</p>
-      </div>
-    )
-  }
-
-  const tableNames = Object.keys(schema)
-
-  if (tableNames.length === 0) {
-    return (
-      <div className="schema-empty">
-        <div className="schema-empty-icon">📭</div>
-        <p>No tables found in this database</p>
-      </div>
-    )
-  }
+  const query = search.trim().toLowerCase()
+  const tableNames = schema ? Object.keys(schema) : []
+  const filteredTables = schema
+    ? tableNames.filter((tableName) =>
+        tableName.toLowerCase().includes(query)
+        || schema[tableName].columns.some((column) => column.name.toLowerCase().includes(query)),
+      )
+    : []
 
   return (
-    <div className="schema-tree">
-      {tableNames.map((tableName) => {
+    <div className="schema-browser">
+      <div className="schema-tools">
+        <label className="schema-search">
+          <Search size={13} aria-hidden="true" />
+          <input
+            type="search"
+            aria-label="Search tables and columns"
+            placeholder="Search tables and columns"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </label>
+        <button
+          type="button"
+          className="schema-refresh-btn"
+          onClick={onRefresh}
+          disabled={!schema || refreshing}
+          aria-label="Refresh database schema"
+          title="Refresh schema"
+        >
+          <RefreshCw size={14} className={refreshing ? 'refreshing' : ''} />
+        </button>
+      </div>
+
+      {refreshError && (
+        <div className="alert alert-error schema-refresh-error" role="alert">
+          {refreshError}
+        </div>
+      )}
+
+      {!schema ? (
+        <div className="schema-empty">
+          <Database size={20} className="schema-empty-icon" aria-hidden="true" />
+          <p>Connect to a database to explore its schema</p>
+        </div>
+      ) : tableNames.length === 0 ? (
+        <div className="schema-empty">
+          <Database size={20} className="schema-empty-icon" aria-hidden="true" />
+          <p>No tables found in this database</p>
+        </div>
+      ) : filteredTables.length === 0 ? (
+        <div className="schema-empty">
+          <Search size={18} className="schema-empty-icon" aria-hidden="true" />
+          <p>No tables or columns match “{search.trim()}”</p>
+        </div>
+      ) : (
+        <div className="schema-tree">
+          {filteredTables.map((tableName) => {
         const tableInfo = schema[tableName]
-        const isOpen = openTables.has(tableName)
+        const tableMatches = tableName.toLowerCase().includes(query)
+        const visibleColumns = !query || tableMatches
+          ? tableInfo.columns
+          : tableInfo.columns.filter((column) => column.name.toLowerCase().includes(query))
+        const isOpen = Boolean(query) || openTables.has(tableName)
         return (
           <div key={tableName} className="table-node">
             <div
@@ -56,10 +106,22 @@ export function SchemaViewer({ schema }: SchemaViewerProps) {
               <Database size={14} className="table-icon" />
               <span className="table-name">{tableName}</span>
               <span className="table-count">{tableInfo.columns.length}</span>
+              <button
+                type="button"
+                className="schema-copy-btn"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onInsertName(tableName)
+                }}
+                aria-label={`Insert table name ${tableName} into SQL editor`}
+                title="Insert table name into SQL editor"
+              >
+                <Copy size={12} />
+              </button>
             </div>
             {isOpen && (
               <div className="column-list">
-                {tableInfo.columns.map((col) => {
+                {visibleColumns.map((col) => {
                   const isPK = tableInfo.primary_keys.includes(col.name)
                   const isFK = tableInfo.foreign_keys.some((fk) =>
                     fk.constrained_columns.includes(col.name),
@@ -79,6 +141,15 @@ export function SchemaViewer({ schema }: SchemaViewerProps) {
                           ? col.type.slice(0, 16) + '…'
                           : col.type}
                       </span>
+                      <button
+                        type="button"
+                        className="schema-copy-btn"
+                        onClick={() => onInsertName(col.name)}
+                        aria-label={`Insert column name ${col.name} into SQL editor`}
+                        title="Insert column name into SQL editor"
+                      >
+                        <Copy size={11} />
+                      </button>
                     </div>
                   )
                 })}
@@ -87,6 +158,8 @@ export function SchemaViewer({ schema }: SchemaViewerProps) {
           </div>
         )
       })}
+        </div>
+      )}
     </div>
   )
 }

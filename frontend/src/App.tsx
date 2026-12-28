@@ -1,19 +1,19 @@
 import { useState, useCallback, useRef, useEffect } from 'react'
-import { Zap, AlertTriangle } from 'lucide-react'
+import { Database, AlertTriangle } from 'lucide-react'
 import {
-  queryNaturalLanguage,
   executeRawSQL,
+  generateSQL,
+  refreshDatabaseSchema,
   type ConnectionParams,
+  type GenerateResponse,
   type SchemaInfo,
   type QueryResponse,
 } from './api/client'
 import { ConnectionForm } from './components/ConnectionForm'
 import { SchemaViewer }   from './components/SchemaViewer'
-import { QueryInput }     from './components/QueryInput'
+import { QueryInput, type QueryRecord, type SchemaInsertion } from './components/QueryInput'
 import { ResultsTable }   from './components/ResultsTable'
-
-// Patterns that indicate a destructive SQL statement
-const DESTRUCTIVE_PATTERN = /^\s*(DELETE|DROP|TRUNCATE|UPDATE)\b/i
+import { SqlPreview } from './components/SqlPreview'
 
 /** Extract a human-readable message from any Axios/HTTP error. */
 function extractError(err: unknown): string {
@@ -34,19 +34,51 @@ function extractError(err: unknown): string {
     }
     // Normal string detail
     if (typeof detail === 'string') return detail
+    if (typeof detail === 'object' && detail !== null && 'message' in detail) {
+      const message = (detail as { message?: unknown }).message
+      if (typeof message === 'string') return message
+    }
   }
   // Network error (no response)
   if (axiosErr?.message) return axiosErr.message
   return 'An unexpected error occurred. Please try again.'
 }
 
+function isWriteConfirmationRequired(err: unknown): boolean {
+  const axiosErr = err as {
+    response?: { status?: number; data?: { detail?: unknown } }
+  }
+  const detail = axiosErr.response?.data?.detail
+  return axiosErr.response?.status === 409
+    && typeof detail === 'object'
+    && detail !== null
+    && 'code' in detail
+    && (detail as { code?: unknown }).code === 'WRITE_CONFIRMATION_REQUIRED'
+}
+
 const SIDEBAR_MIN  = 200
 const SIDEBAR_MAX  = 560
 const SIDEBAR_DEFAULT = 300
+const QUERY_HISTORY_KEY = 'sql-copilot-query-history'
+const SAVED_QUERIES_KEY = 'sql-copilot-saved-queries'
+const QUERY_HISTORY_LIMIT = 100
 
-const QUERY_MIN    = 120
-const QUERY_MAX    = 520
-const QUERY_DEFAULT = 220   // px – initial query panel height
+function readQueryRecords(key: string): QueryRecord[] {
+  const stored = window.localStorage.getItem(key)
+  if (!stored) return []
+
+  const parsed: unknown = JSON.parse(stored)
+  if (!Array.isArray(parsed)) return []
+
+  return parsed.filter((value): value is QueryRecord => {
+    if (typeof value !== 'object' || value === null) return false
+    const record = value as Record<string, unknown>
+    return typeof record.id === 'string'
+      && typeof record.query === 'string'
+      && (record.mode === 'nl' || record.mode === 'sql')
+      && typeof record.createdAt === 'string'
+  })
+}
 
 interface ConfirmModal {
   sql: string
@@ -93,45 +125,6 @@ function useHorizontalResize(initial: number) {
   return { width, onMouseDown }
 }
 
-function useVerticalResize(initial: number) {
-  const [height, setHeight] = useState(initial)
-  const dragging = useRef(false)
-  const startY   = useRef(0)
-  const startH   = useRef(initial)
-
-  const onMouseDown = useCallback((e: React.MouseEvent) => {
-    e.preventDefault()
-    dragging.current = true
-    startY.current   = e.clientY
-    startH.current   = height
-    document.body.style.cursor    = 'row-resize'
-    document.body.style.userSelect = 'none'
-  }, [height])
-
-  useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      if (!dragging.current) return
-      const delta = e.clientY - startY.current
-      const next  = Math.min(QUERY_MAX, Math.max(QUERY_MIN, startH.current + delta))
-      setHeight(next)
-    }
-    const onUp = () => {
-      if (!dragging.current) return
-      dragging.current = false
-      document.body.style.cursor    = ''
-      document.body.style.userSelect = ''
-    }
-    window.addEventListener('mousemove', onMove)
-    window.addEventListener('mouseup',   onUp)
-    return () => {
-      window.removeEventListener('mousemove', onMove)
-      window.removeEventListener('mouseup',   onUp)
-    }
-  }, [])
-
-  return { height, onMouseDown }
-}
-
 // ── App ──────────────────────────────────────────────────────────────────────
 function App() {
   const [connection,   setConnection]   = useState<ConnectionParams | null>(null)
@@ -143,13 +136,32 @@ function App() {
   const [error,        setError]        = useState<string | null>(null)
   const [confirm,      setConfirm]      = useState<ConfirmModal | null>(null)
   const [pendingSQL,   setPendingSQL]   = useState<string>('')
+  const [sqlPreview,   setSqlPreview]   = useState<(GenerateResponse & { prompt: string }) | null>(null)
+  const [readOnlyMode, setReadOnlyMode] = useState(true)
+  const [schemaRefreshing, setSchemaRefreshing] = useState(false)
+  const [schemaRefreshError, setSchemaRefreshError] = useState<string | null>(null)
+  const [schemaInsertion, setSchemaInsertion] = useState<SchemaInsertion | null>(null)
+  const schemaInsertionId = useRef(0)
+  const [queryHistory, setQueryHistory] = useState<QueryRecord[]>(
+    () => readQueryRecords(QUERY_HISTORY_KEY),
+  )
+  const [savedQueries, setSavedQueries] = useState<QueryRecord[]>(
+    () => readQueryRecords(SAVED_QUERIES_KEY),
+  )
 
   // Undo stack — each entry is the SQL needed to reverse a prior DML operation
   const [undoStack, setUndoStack] = useState<{ sql: string; label: string }[]>([])
 
   // Resizable panels
   const sidebar = useHorizontalResize(SIDEBAR_DEFAULT)
-  const query   = useVerticalResize(QUERY_DEFAULT)
+
+  useEffect(() => {
+    window.localStorage.setItem(QUERY_HISTORY_KEY, JSON.stringify(queryHistory))
+  }, [queryHistory])
+
+  useEffect(() => {
+    window.localStorage.setItem(SAVED_QUERIES_KEY, JSON.stringify(savedQueries))
+  }, [savedQueries])
 
   const handleConnect = useCallback((params: ConnectionParams, dbSchema: SchemaInfo) => {
     // Strip password from React state — credentials are held server-side via session_id
@@ -157,6 +169,9 @@ function App() {
     setConnection(safeParams as ConnectionParams)
     setSchema(dbSchema)
     setResult(null)
+    setSqlPreview(null)
+    setReadOnlyMode(true)
+    setSchemaRefreshError(null)
     setError(null)
   }, [])
 
@@ -168,34 +183,101 @@ function App() {
     setConfirm(null)
   }
 
+  const executeWithSafety = async (
+    sql: string,
+    readOnly: boolean,
+  ): Promise<QueryResponse | null> => {
+    if (!connection) return null
+    try {
+      return await executeRawSQL(sql, connection, readOnly)
+    } catch (err: unknown) {
+      if (!isWriteConfirmationRequired(err)) throw err
+      const confirmed = await askConfirmation(sql)
+      if (!confirmed) return null
+      return await executeRawSQL(sql, connection, false, true)
+    }
+  }
+
+  const recordQuery = (query: string, mode: 'nl' | 'sql') => {
+    const historyEntry: QueryRecord = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      query,
+      mode,
+      createdAt: new Date().toISOString(),
+    }
+    setQueryHistory((previous) => [historyEntry, ...previous].slice(0, QUERY_HISTORY_LIMIT))
+  }
+
+  const acceptResult = (res: QueryResponse, mode: 'nl' | 'sql', label: string) => {
+    setResult(res)
+    setIsNLResult(mode === 'nl')
+    if (res.undo_sql) {
+      setUndoStack((previous) => [...previous, { sql: res.undo_sql!, label: label.slice(0, 48) }])
+    }
+  }
+
   const handleSubmit = async (q: string, mode: 'nl' | 'sql') => {
     if (!connection) return
     setError(null)
+    setResult(null)
+    setSqlPreview(null)
+    recordQuery(q, mode)
     setLoading(true)
     try {
-      let res: QueryResponse
       if (mode === 'nl') {
-        res = await queryNaturalLanguage(q, connection, schema ?? undefined)
-        setIsNLResult(true)
+        const generated = await generateSQL(q, schema ?? undefined)
+        setSqlPreview({ ...generated, prompt: q })
       } else {
-        if (DESTRUCTIVE_PATTERN.test(q)) {
-          const ok = await askConfirmation(q)
-          if (!ok) { setLoading(false); return }
-        }
-        res = await executeRawSQL(q, connection)
-        setIsNLResult(false)
-      }
-      setResult(res)
-      // Push undo entry when the server captured one
-      if (res.undo_sql) {
-        const label = mode === 'nl' ? q.slice(0, 48) : res.sql.slice(0, 48)
-        setUndoStack((prev) => [...prev, { sql: res.undo_sql!, label }])
+        const res = await executeWithSafety(q, readOnlyMode)
+        if (res) acceptResult(res, 'sql', res.sql)
       }
     } catch (err: unknown) {
       setError(extractError(err))
     } finally {
       setLoading(false)
     }
+  }
+
+  const handleRunSqlPreview = async () => {
+    if (!connection || !sqlPreview) return
+    setError(null)
+    setLoading(true)
+    try {
+      const res = await executeWithSafety(sqlPreview.sql, readOnlyMode)
+      if (!res) return
+      acceptResult(res, 'nl', sqlPreview.prompt)
+      setSqlPreview(null)
+    } catch (err: unknown) {
+      setError(extractError(err))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleRefreshSchema = async () => {
+    setSchemaRefreshing(true)
+    setSchemaRefreshError(null)
+    try {
+      setSchema(await refreshDatabaseSchema())
+    } catch (err: unknown) {
+      setSchemaRefreshError(extractError(err))
+    } finally {
+      setSchemaRefreshing(false)
+    }
+  }
+
+  const handleInsertSchemaName = (name: string) => {
+    schemaInsertionId.current += 1
+    setSchemaInsertion({ id: schemaInsertionId.current, name })
+  }
+
+  const handleToggleSavedQuery = (entry: QueryRecord) => {
+    setSavedQueries((previous) => {
+      const exists = previous.some((saved) => saved.mode === entry.mode && saved.query === entry.query)
+      return exists
+        ? previous.filter((saved) => saved.mode !== entry.mode || saved.query !== entry.query)
+        : [entry, ...previous]
+    })
   }
 
   // Pop the top of the undo stack and execute it
@@ -206,13 +288,12 @@ function App() {
     setError(null)
     setLoading(true)
     try {
-      const res = await executeRawSQL(top.sql, connection)
-      setResult({ ...res, sql: top.sql })
-      setIsNLResult(false)
-      // If the revert itself can be reversed, push that too
-      if (res.undo_sql) {
-        setUndoStack((prev) => [...prev, { sql: res.undo_sql!, label: `Undo of: ${top.label}` }])
+      const res = await executeWithSafety(top.sql, readOnlyMode)
+      if (!res) {
+        setUndoStack((prev) => [...prev, top])
+        return
       }
+      acceptResult({ ...res, sql: top.sql }, 'sql', top.label)
     } catch (err: unknown) {
       setError(`Revert failed: ${extractError(err)}`)
       // Put the entry back so user can try again
@@ -225,6 +306,7 @@ function App() {
   const handleRerunSQL = (sql: string) => {
     setPendingSQL(sql)
     setQueryMode('sql')
+    setSqlPreview(null)
   }
 
   const isConnected = connection !== null
@@ -235,12 +317,11 @@ function App() {
       <header className="topbar" role="banner">
         <div className="topbar-logo">
           <div className="logo-icon" aria-hidden="true">
-            <Zap size={18} color="#fff" />
+            <Database size={17} color="#fff" />
           </div>
-          <span>SQL Copilot</span>
-          <span style={{ color: 'var(--text-muted)', fontWeight: 400, fontSize: 13 }}>
-            AI-Powered SQL Assistant
-          </span>
+          <span className="brand-name">SQL Copilot</span>
+          <span className="brand-divider" aria-hidden="true" />
+          <span className="brand-context">Database workspace</span>
         </div>
         <div className="topbar-status" aria-live="polite">
           <span
@@ -274,7 +355,13 @@ function App() {
           <div className="sidebar-section" style={{ borderBottom: 'none', paddingBottom: 0 }}>
             <h3>Schema {schema && `(${Object.keys(schema).length} tables)`}</h3>
           </div>
-          <SchemaViewer schema={schema} />
+          <SchemaViewer
+            schema={schema}
+            refreshing={schemaRefreshing}
+            refreshError={schemaRefreshError}
+            onRefresh={handleRefreshSchema}
+            onInsertName={handleInsertSchemaName}
+          />
         </aside>
 
         {/* ── Horizontal drag handle ──────────────────────────────────────── */}
@@ -292,8 +379,8 @@ function App() {
         {/* ── Workspace ──────────────────────────────────────────────────── */}
         <main className="workspace" id="main-workspace" aria-label="Query workspace">
 
-          {/* Query Input (resizable height) */}
-          <div style={{ height: query.height, minHeight: query.height, flexShrink: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+          {/* Query Input (fixed height) */}
+          <div className="query-panel">
             <QueryInput
               mode={queryMode}
               onModeChange={setQueryMode}
@@ -304,24 +391,19 @@ function App() {
               loading={loading}
               disabled={!isConnected}
               initialSql={pendingSQL}
+              history={queryHistory}
+              savedQueries={savedQueries}
+              onToggleSaved={handleToggleSavedQuery}
+              onClearHistory={() => setQueryHistory([])}
+              readOnlyMode={readOnlyMode}
+              onReadOnlyModeChange={setReadOnlyMode}
+              schemaInsertion={schemaInsertion}
             />
-          </div>
-
-          {/* ── Vertical drag handle ──────────────────────────────────────── */}
-          <div
-            className="resize-handle resize-handle--horizontal"
-            onMouseDown={query.onMouseDown}
-            title="Drag to resize query panel"
-            role="separator"
-            aria-label="Resize query panel"
-            aria-orientation="horizontal"
-          >
-            <div className="resize-handle__grip resize-handle__grip--h" />
           </div>
 
           {/* Results (takes remaining space) */}
           <div className="results-area" aria-live="polite" aria-label="Query results">
-            {(error || loading || (!result && !error)) && (
+            {(error || loading || sqlPreview || (!result && !error)) && (
               <div style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px', overflowY: 'auto', height: '100%' }}>
                 {error && (
                   <div className="alert alert-error" role="alert">
@@ -338,21 +420,34 @@ function App() {
                     <div className="spinner spinner-lg" />
                     <p>
                       {queryMode === 'nl'
-                        ? 'Gemini is generating your SQL…'
+                        ? 'Generating SQL for review…'
                         : 'Executing SQL…'}
                     </p>
                   </div>
                 )}
 
-                {!loading && !result && !error && (
+                {sqlPreview && !loading && (
+                  <SqlPreview
+                    prompt={sqlPreview.prompt}
+                    sql={sqlPreview.sql}
+                    isReadOnly={sqlPreview.is_read_only}
+                    readOnlyMode={readOnlyMode}
+                    loading={loading}
+                    onRun={handleRunSqlPreview}
+                    onEdit={() => handleRerunSQL(sqlPreview.sql)}
+                    onCancel={() => setSqlPreview(null)}
+                  />
+                )}
+
+                {!loading && !result && !error && !sqlPreview && (
                   <div className="results-empty" aria-label="No results yet">
                     <div className="results-empty-icon" aria-hidden="true">
-                      <Zap size={24} color="var(--accent-blue)" />
+                      <Database size={22} color="var(--accent-blue)" />
                     </div>
                     <h3>Ready to query</h3>
                     <p>
                       {isConnected
-                        ? 'Type a question in plain English or write raw SQL, then hit Run.'
+                        ? 'Describe what you need or write SQL. Generated queries are shown for review before they run.'
                         : 'Connect to a database using the panel on the left to get started.'}
                     </p>
                     {isConnected && (
@@ -368,7 +463,7 @@ function App() {
                             style={{ fontSize: 12, justifyContent: 'flex-start', textAlign: 'left' }}
                             onClick={() => { setQueryMode('nl'); handleSubmit(hint, 'nl') }}
                           >
-                            <span style={{ opacity: 0.5 }}>✦</span> {hint}
+                            <span className="hint-label">Try</span> {hint}
                           </button>
                         ))}
                       </div>
@@ -378,7 +473,7 @@ function App() {
               </div>
             )}
 
-            {!loading && result && (
+            {!loading && result && !sqlPreview && (
               <ResultsTable
                 sql={result.sql}
                 columns={result.columns}
@@ -400,11 +495,11 @@ function App() {
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
               <AlertTriangle size={20} color="var(--accent-red)" />
               <h3 id="confirm-title" style={{ color: 'var(--accent-red)' }}>
-                Destructive Operation
+              Confirm Write Query
               </h3>
             </div>
             <p>
-              This SQL statement may modify or delete data. Please review carefully before executing.
+              This SQL statement may change database data or structure. Review it carefully before execution.
             </p>
             <div className="sql-block" style={{ marginBottom: 20, fontSize: 13 }}>
               <pre style={{ padding: '12px 16px', fontFamily: 'var(--font-mono)', color: 'var(--text-primary)', overflowX: 'auto' }}>

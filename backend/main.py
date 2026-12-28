@@ -7,6 +7,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, field_validator
 from sqlalchemy import create_engine, text, inspect
+from sqlalchemy.engine import URL
 from sqlalchemy.exc import SQLAlchemyError
 from google import genai
 from google.genai import types as genai_types
@@ -88,6 +89,8 @@ class QueryRequest(BaseModel):
     username: Optional[str] = None
     password: Optional[str] = None
     schema_info: Optional[dict] = None
+    read_only_mode: bool = True
+    write_confirmed: bool = False
 
 
 class ExecuteRequest(BaseModel):
@@ -104,6 +107,12 @@ class ExecuteRequest(BaseModel):
     database: Optional[str] = None
     username: Optional[str] = None
     password: Optional[str] = None
+    read_only_mode: bool = True
+    write_confirmed: bool = False
+
+
+class SessionRequest(BaseModel):
+    session_id: str
 
 
 # ── Regex patterns ───────────────────────────────────────────────────────────
@@ -117,18 +126,39 @@ _WHERE_RE    = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 
+_SQL_COMMANDS = {
+    "SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE", "MERGE", "CALL",
+    "EXEC", "EXECUTE", "CREATE", "ALTER", "DROP", "TRUNCATE", "GRANT",
+    "REVOKE", "PRAGMA", "SET", "SHOW", "DESCRIBE", "DESC", "EXPLAIN",
+}
+_READ_ONLY_COMMANDS = {"SELECT", "SHOW", "DESCRIBE", "DESC"}
+
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
-def build_connection_url(req) -> str:
+def build_connection_url(req) -> str | URL:
     db_type = req.db_type.lower()
     if db_type == "sqlite":
         return f"sqlite:///{req.database}"
     elif db_type == "postgresql":
         port = req.port or 5432
-        return f"postgresql+psycopg2://{req.username}:{req.password}@{req.host}:{port}/{req.database}"
+        return URL.create(
+            "postgresql+psycopg2",
+            username=req.username,
+            password=req.password,
+            host=req.host,
+            port=port,
+            database=req.database,
+        )
     elif db_type == "mysql":
         port = req.port or 3306
-        return f"mysql+pymysql://{req.username}:{req.password}@{req.host}:{port}/{req.database}"
+        return URL.create(
+            "mysql+pymysql",
+            username=req.username,
+            password=req.password,
+            host=req.host,
+            port=port,
+            database=req.database,
+        )
     else:
         raise HTTPException(status_code=400, detail=f"Unsupported db_type: {req.db_type}")
 
@@ -171,16 +201,171 @@ def schema_to_prompt(schema: dict) -> str:
     return "\n".join(lines)
 
 
-def execute_sql(engine, sql: str) -> dict:
-    with engine.connect() as conn:
-        result = conn.execute(text(sql))
-        conn.commit()
-        if result.returns_rows:
-            columns = list(result.keys())
-            rows    = [list(row) for row in result.fetchall()]
-            return {"columns": columns, "rows": rows, "rowcount": len(rows)}
+def is_read_only_sql(sql: str) -> bool:
+    words: list[str] = []
+    depth = 0
+    statement_count = 0
+    has_statement_content = False
+    quote_end: str | None = None
+    index = 0
+
+    while index < len(sql):
+        char = sql[index]
+
+        if quote_end:
+            if char == "\\" and quote_end != "`":
+                index += 2
+                continue
+            if char == quote_end:
+                if index + 1 < len(sql) and sql[index + 1] == quote_end:
+                    index += 2
+                    continue
+                quote_end = None
+            index += 1
+            continue
+
+        if sql.startswith("--", index) or char == "#":
+            newline = sql.find("\n", index)
+            index = len(sql) if newline == -1 else newline + 1
+            continue
+        if sql.startswith("/*", index):
+            end_comment = sql.find("*/", index + 2)
+            if end_comment == -1:
+                return False
+            index = end_comment + 2
+            continue
+        if char in ("'", '"', "`"):
+            quote_end = char
+            has_statement_content = True
+            index += 1
+            continue
+        if char == "[":
+            quote_end = "]"
+            has_statement_content = True
+            index += 1
+            continue
+        if char == "(":
+            depth += 1
+            has_statement_content = True
+            index += 1
+            continue
+        if char == ")":
+            depth -= 1
+            if depth < 0:
+                return False
+            has_statement_content = True
+            index += 1
+            continue
+        if char == ";" and depth == 0:
+            if has_statement_content:
+                statement_count += 1
+                has_statement_content = False
+            index += 1
+            continue
+        if char.isspace():
+            index += 1
+            continue
+
+        has_statement_content = True
+        if depth == 0 and (char.isalpha() or char == "_"):
+            end_word = index + 1
+            while end_word < len(sql) and (sql[end_word].isalnum() or sql[end_word] == "_"):
+                end_word += 1
+            words.append(sql[index:end_word].upper())
+            index = end_word
         else:
-            return {"columns": [], "rows": [], "rowcount": result.rowcount}
+            index += 1
+
+    if quote_end or depth != 0:
+        return False
+    if has_statement_content:
+        statement_count += 1
+    if statement_count != 1 or not words:
+        return False
+
+    if words[0] == "WITH":
+        command = next((word for word in words[1:] if word in _SQL_COMMANDS), "")
+        try:
+            command_index = words.index(command, 1)
+        except ValueError:
+            return False
+    else:
+        command = words[0]
+        command_index = 0
+
+    if command not in _READ_ONLY_COMMANDS:
+        return False
+
+    statement_words = words[command_index:]
+    if command == "SELECT" and (
+        "INTO" in statement_words
+        or "LOCK" in statement_words
+        or any(
+            statement_words[index:index + 2] in (["FOR", "UPDATE"], ["FOR", "SHARE"])
+            for index in range(len(statement_words) - 1)
+        )
+    ):
+        return False
+
+    return True
+
+
+def enforce_sql_safety(sql: str, read_only_mode: bool, write_confirmed: bool) -> bool:
+    is_read_only = is_read_only_sql(sql)
+    if read_only_mode and not is_read_only:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "READ_ONLY_MODE",
+                "message": "This statement is not allowed while read-only mode is enabled.",
+            },
+        )
+    if not is_read_only and not write_confirmed:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "WRITE_CONFIRMATION_REQUIRED",
+                "message": "Confirm this write operation before executing it.",
+            },
+        )
+    return is_read_only
+
+
+def execute_sql(engine, sql: str, read_only: bool = False) -> dict:
+    with engine.connect() as conn:
+        dialect = conn.dialect.name
+        sqlite_guard = False
+        if read_only:
+            if dialect == "sqlite":
+                conn.exec_driver_sql("PRAGMA query_only = ON")
+                sqlite_guard = True
+            elif dialect == "postgresql":
+                conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+            elif dialect == "mysql":
+                conn.exec_driver_sql("START TRANSACTION READ ONLY")
+            else:
+                raise ValueError(f"Read-only transactions are unsupported for database: {dialect}")
+
+        try:
+            result = conn.execute(text(sql))
+            if result.returns_rows:
+                columns = list(result.keys())
+                rows = [list(row) for row in result.fetchall()]
+                response = {"columns": columns, "rows": rows, "rowcount": len(rows)}
+            else:
+                response = {"columns": [], "rows": [], "rowcount": result.rowcount}
+            if read_only:
+                conn.rollback()
+            else:
+                conn.commit()
+            return response
+        except Exception:
+            if read_only:
+                conn.rollback()
+            raise
+        finally:
+            if sqlite_guard:
+                conn.exec_driver_sql("PRAGMA query_only = OFF")
 
 
 def nl_to_sql(natural_language: str, schema: dict, db_type: str) -> str:
@@ -425,6 +610,63 @@ def delete_session(session_id: str):
     return {"success": True, "message": "Session ended."}
 
 
+@app.post("/api/schema/refresh")
+def refresh_schema(req: SessionRequest):
+    session = _get_session(req.session_id)
+    try:
+        engine = create_engine(session["url"], pool_pre_ping=True)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Schema refresh failed: {str(e)}")
+    try:
+        schema = get_schema(engine)
+        session["schema"] = schema
+        return {"success": True, "schema": schema}
+    except SQLAlchemyError as e:
+        raise HTTPException(status_code=400, detail=f"Schema refresh failed: {str(e)}")
+    finally:
+        engine.dispose()
+
+
+@app.post("/api/generate")
+def generate(req: QueryRequest):
+    """Generate SQL for review without executing it."""
+    if req.session_id:
+        session = _get_session(req.session_id)
+        url = session["url"]
+        db_type = session["db_type"]
+        schema = req.schema_info or session["schema"]
+    elif req.db_type and req.database:
+        url = build_connection_url(req)
+        db_type = req.db_type
+        schema = req.schema_info or {}
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="Provide either a session_id or full connection parameters.",
+        )
+
+    try:
+        engine = create_engine(url, pool_pre_ping=True)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    try:
+        if not schema:
+            schema = get_schema(engine)
+        sql = nl_to_sql(req.natural_language_query, schema, db_type)
+        return {
+            "success": True,
+            "sql": sql,
+            "is_read_only": is_read_only_sql(sql),
+        }
+    except SQLAlchemyError as e:
+        raise HTTPException(status_code=400, detail=f"SQL generation failed: {str(e)}")
+    except Exception as e:
+        status = 502 if ("google" in type(e).__module__ or "genai" in type(e).__module__) else 500
+        raise HTTPException(status_code=status, detail=str(e) or "Internal server error")
+    finally:
+        engine.dispose()
+
+
 @app.post("/api/query")
 def query(req: QueryRequest):
     """
@@ -460,6 +702,7 @@ def query(req: QueryRequest):
             schema = get_schema(engine)
 
         sql = nl_to_sql(req.natural_language_query, schema, db_type)
+        is_read_only = enforce_sql_safety(sql, req.read_only_mode, req.write_confirmed)
 
         # Generate undo BEFORE execution — fully isolated, never affects the query
         try:
@@ -467,7 +710,7 @@ def query(req: QueryRequest):
         except Exception:
             undo_sql = None
 
-        result = execute_sql(engine, sql)
+        result = execute_sql(engine, sql, read_only=is_read_only)
 
         # Generate undo AFTER execution (INSERT) — also isolated
         if undo_sql == "__POST_INSERT__":
@@ -523,13 +766,15 @@ def execute(req: ExecuteRequest):
         raise HTTPException(status_code=400, detail=str(e))
 
     try:
+        is_read_only = enforce_sql_safety(req.sql, req.read_only_mode, req.write_confirmed)
+
         # Generate undo BEFORE execution — fully isolated, never affects the query
         try:
             undo_sql = generate_undo_sql(engine, req.sql, db_type)
         except Exception:
             undo_sql = None
 
-        result = execute_sql(engine, req.sql)
+        result = execute_sql(engine, req.sql, read_only=is_read_only)
 
         # Generate undo AFTER execution (INSERT) — also isolated
         if undo_sql == "__POST_INSERT__":
