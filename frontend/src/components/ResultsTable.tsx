@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import { Copy, Check, Download, Play, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Code2 } from 'lucide-react'
+import type { PostWriteTable } from '../api/client'
 
 const PAGE_SIZE = 50
 
@@ -12,6 +13,8 @@ interface ResultsTableProps {
   rowcount: number
   onRerunSQL: (sql: string) => void
   isNLResult: boolean
+  postWriteTable?: PostWriteTable | null
+  postWriteTableError?: string | null
 }
 
 function downloadFile(contents: string, extension: 'csv' | 'json', contentType: string) {
@@ -34,13 +37,17 @@ export function ResultsTable({
   rowcount,
   onRerunSQL,
   isNLResult,
+  postWriteTable,
+  postWriteTableError,
 }: ResultsTableProps) {
   const [copied,      setCopied]      = useState(false)
   const [page,        setPage]        = useState(0)
   const [sqlExpanded, setSqlExpanded] = useState(true)
 
-  const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE))
-  const pagedRows  = rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
+  const resultColumns = postWriteTable?.columns ?? columns
+  const resultRows = postWriteTable?.rows ?? rows
+  const totalPages = Math.max(1, Math.ceil(resultRows.length / PAGE_SIZE))
+  const pagedRows  = resultRows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(sql)
@@ -49,7 +56,7 @@ export function ResultsTable({
   }
 
   const exportCsv = () => {
-    const rowsToExport = [columns, ...rows]
+    const rowsToExport = [resultColumns, ...resultRows]
     const csv = rowsToExport
       .map((row) => row.map((value) => {
         const text = value === null || value === undefined ? '' : String(value)
@@ -63,7 +70,19 @@ export function ResultsTable({
   }
 
   const exportJson = () => {
-    const json = JSON.stringify({ columns, rows, rowcount }, null, 2)
+    const json = JSON.stringify(
+      postWriteTable
+        ? {
+            table: postWriteTable.table_name,
+            columns: resultColumns,
+            rows: resultRows,
+            rowcount: resultRows.length,
+            affected_rowcount: rowcount,
+          }
+        : { columns: resultColumns, rows: resultRows, rowcount },
+      null,
+      2,
+    )
     downloadFile(json, 'json', 'application/json')
   }
 
@@ -149,7 +168,11 @@ export function ResultsTable({
       <div className="results-card">
         <div className="results-card-header">
           <div className="results-meta">
-            {columns.length > 0 ? (
+            {postWriteTable ? (
+              <span className="affected-badge">
+                ⚡ {rowcount.toLocaleString()} {rowcount === 1 ? 'row' : 'rows'} affected
+              </span>
+            ) : columns.length > 0 ? (
               <span className="results-badge">
                 ✓ {rowcount.toLocaleString()} {rowcount === 1 ? 'row' : 'rows'}
               </span>
@@ -158,8 +181,13 @@ export function ResultsTable({
                 ⚡ {rowcount.toLocaleString()} {rowcount === 1 ? 'row' : 'rows'} affected
               </span>
             )}
-            {columns.length > 0 && (
-              <span className="results-col-count">{columns.length} columns</span>
+            {postWriteTable && (
+              <span className="results-col-count">
+                {postWriteTable.table_name} · {postWriteTable.row_count.toLocaleString()} rows now
+              </span>
+            )}
+            {resultColumns.length > 0 && (
+              <span className="results-col-count">{resultColumns.length} columns</span>
             )}
           </div>
           <div className="results-header-actions">
@@ -173,7 +201,7 @@ export function ResultsTable({
                 type="button"
                 className="btn btn-secondary btn-sm"
                 onClick={exportCsv}
-                disabled={columns.length === 0}
+                disabled={resultColumns.length === 0}
                 aria-label="Export results as CSV"
               >
                 <Download size={12} /> CSV
@@ -190,14 +218,25 @@ export function ResultsTable({
           </div>
         </div>
 
-        {columns.length > 0 ? (
+        {postWriteTableError && (
+          <div className="alert alert-error" role="alert">
+            {postWriteTableError}
+          </div>
+        )}
+        {postWriteTable && (
+          <div className="post-write-table-label">
+            Current contents of <strong>{postWriteTable.table_name}</strong> after the write
+          </div>
+        )}
+
+        {resultColumns.length > 0 ? (
           <>
             <div className="table-wrapper" role="region" aria-label="Query results">
               <table className="data-table" id="results-data-table">
                 <thead>
                   <tr>
                     <th className="row-idx">#</th>
-                    {columns.map((col) => (
+                    {resultColumns.map((col) => (
                       <th key={col} title={col}>{col}</th>
                     ))}
                   </tr>
@@ -226,7 +265,7 @@ export function ResultsTable({
               <div className="pagination">
                 <span className="pagination-info">
                   Rows {page * PAGE_SIZE + 1}–
-                  {Math.min((page + 1) * PAGE_SIZE, rows.length)} of {rows.length.toLocaleString()}
+                  {Math.min((page + 1) * PAGE_SIZE, resultRows.length)} of {resultRows.length.toLocaleString()}
                 </span>
                 <div className="pagination-controls" aria-label="Pagination">
                   <button

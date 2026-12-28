@@ -62,6 +62,13 @@ export interface GenerateResponse {
   is_read_only: boolean
 }
 
+export interface PostWriteTable {
+  table_name: string
+  columns: string[]
+  rows: (string | number | boolean | null)[][]
+  row_count: number
+}
+
 export interface QueryResponse {
   success: boolean
   sql: string
@@ -69,6 +76,8 @@ export interface QueryResponse {
   rows: (string | number | boolean | null)[][]
   rowcount: number
   undo_sql?: string | null
+  post_write_table?: PostWriteTable | null
+  post_write_table_error?: string | null
 }
 
 // ── API functions ─────────────────────────────────────────────────────────────

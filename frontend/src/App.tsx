@@ -208,10 +208,15 @@ function App() {
     setQueryHistory((previous) => [historyEntry, ...previous].slice(0, QUERY_HISTORY_LIMIT))
   }
 
-  const acceptResult = (res: QueryResponse, mode: 'nl' | 'sql', label: string) => {
+  const acceptResult = (
+    res: QueryResponse,
+    mode: 'nl' | 'sql',
+    label: string,
+    recordUndo = true,
+  ) => {
     setResult(res)
     setIsNLResult(mode === 'nl')
-    if (res.undo_sql) {
+    if (recordUndo && res.undo_sql) {
       setUndoStack((previous) => [...previous, { sql: res.undo_sql!, label: label.slice(0, 48) }])
     }
   }
@@ -293,7 +298,7 @@ function App() {
         setUndoStack((prev) => [...prev, top])
         return
       }
-      acceptResult({ ...res, sql: top.sql }, 'sql', top.label)
+      acceptResult({ ...res, sql: top.sql }, 'sql', top.label, false)
     } catch (err: unknown) {
       setError(`Revert failed: ${extractError(err)}`)
       // Put the entry back so user can try again
@@ -481,6 +486,8 @@ function App() {
                 rowcount={result.rowcount}
                 onRerunSQL={handleRerunSQL}
                 isNLResult={isNLResult}
+                postWriteTable={result.post_write_table}
+                postWriteTableError={result.post_write_table_error}
               />
             )}
           </div>

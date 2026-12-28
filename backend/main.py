@@ -6,7 +6,7 @@ from typing import Optional
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, field_validator
-from sqlalchemy import create_engine, text, inspect
+from sqlalchemy import create_engine, text, inspect, MetaData, Table, select
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import SQLAlchemyError
 from google import genai
@@ -121,6 +121,12 @@ _DML_RE      = re.compile(r"^\s*(INSERT|UPDATE|DELETE)\b", re.IGNORECASE)
 _INSERT_TBL  = re.compile(r"INSERT\s+INTO\s+[`\"'\[]?(\w+)[`\"'\]]?", re.IGNORECASE)
 _UPDATE_TBL  = re.compile(r"UPDATE\s+[`\"'\[]?(\w+)[`\"'\]]?", re.IGNORECASE)
 _DELETE_TBL  = re.compile(r"DELETE\s+FROM\s+[`\"'\[]?(\w+)[`\"'\]]?", re.IGNORECASE)
+_IDENTIFIER_PATTERN = r"(?:`[^`]+`|\"[^\"]+\"|\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_$]*)"
+_DML_TARGET_RE = re.compile(
+    rf"^(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+"
+    rf"(?P<first>{_IDENTIFIER_PATTERN})(?:\s*\.\s*(?P<second>{_IDENTIFIER_PATTERN}))?",
+    re.IGNORECASE,
+)
 _WHERE_RE    = re.compile(
     r"\bWHERE\b(.+?)(?:\bORDER\s+BY\b|\bLIMIT\b|\bGROUP\s+BY\b|\bHAVING\b|$)",
     re.IGNORECASE | re.DOTALL,
@@ -366,6 +372,67 @@ def execute_sql(engine, sql: str, read_only: bool = False) -> dict:
         finally:
             if sqlite_guard:
                 conn.exec_driver_sql("PRAGMA query_only = OFF")
+
+
+def _get_dml_target(sql: str) -> tuple[str | None, str] | None:
+    statement = sql.lstrip()
+    while statement:
+        if statement.startswith("--") or statement.startswith("#"):
+            newline = statement.find("\n")
+            if newline == -1:
+                return None
+            statement = statement[newline + 1:].lstrip()
+        elif statement.startswith("/*"):
+            comment_end = statement.find("*/", 2)
+            if comment_end == -1:
+                return None
+            statement = statement[comment_end + 2:].lstrip()
+        else:
+            break
+
+    match = _DML_TARGET_RE.match(statement)
+    if not match:
+        return None
+
+    def unquote(identifier: str) -> str:
+        if identifier.startswith("`"):
+            return identifier[1:-1].replace("``", "`")
+        if identifier.startswith('"'):
+            return identifier[1:-1].replace('""', '"')
+        if identifier.startswith("["):
+            return identifier[1:-1].replace("]]", "]")
+        return identifier
+
+    first = unquote(match.group("first"))
+    second = match.group("second")
+    if second:
+        return first, unquote(second)
+    return None, first
+
+
+def _post_write_table(engine, sql: str, read_only: bool) -> tuple[dict | None, str | None]:
+    if read_only:
+        return None, None
+
+    target = _get_dml_target(sql)
+    if target is None:
+        return None, None
+
+    schema_name, table_name = target
+    try:
+        table = Table(table_name, MetaData(), schema=schema_name, autoload_with=engine)
+        with engine.connect() as conn:
+            result = conn.execute(select(table))
+            columns = list(result.keys())
+            rows = [list(row) for row in result.fetchall()]
+        return {
+            "table_name": table_name,
+            "columns": columns,
+            "rows": rows,
+            "row_count": len(rows),
+        }, None
+    except SQLAlchemyError as exc:
+        return None, f"Write succeeded, but the current table could not be loaded: {exc}"
 
 
 def nl_to_sql(natural_language: str, schema: dict, db_type: str) -> str:
@@ -711,6 +778,9 @@ def query(req: QueryRequest):
             undo_sql = None
 
         result = execute_sql(engine, sql, read_only=is_read_only)
+        post_write_table, post_write_table_error = _post_write_table(
+            engine, sql, is_read_only
+        )
 
         # Generate undo AFTER execution (INSERT) — also isolated
         if undo_sql == "__POST_INSERT__":
@@ -726,6 +796,8 @@ def query(req: QueryRequest):
             "rows":     result["rows"],
             "rowcount": result["rowcount"],
             "undo_sql": undo_sql,
+            "post_write_table": post_write_table,
+            "post_write_table_error": post_write_table_error,
         }
     except SQLAlchemyError as e:
         raise HTTPException(status_code=400, detail=f"Query execution failed: {str(e)}")
@@ -775,6 +847,9 @@ def execute(req: ExecuteRequest):
             undo_sql = None
 
         result = execute_sql(engine, req.sql, read_only=is_read_only)
+        post_write_table, post_write_table_error = _post_write_table(
+            engine, req.sql, is_read_only
+        )
 
         # Generate undo AFTER execution (INSERT) — also isolated
         if undo_sql == "__POST_INSERT__":
@@ -790,6 +865,8 @@ def execute(req: ExecuteRequest):
             "rows":     result["rows"],
             "rowcount": result["rowcount"],
             "undo_sql": undo_sql,
+            "post_write_table": post_write_table,
+            "post_write_table_error": post_write_table_error,
         }
     except SQLAlchemyError as e:
         raise HTTPException(status_code=400, detail=f"SQL execution failed: {str(e)}")

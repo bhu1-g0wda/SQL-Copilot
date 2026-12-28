@@ -66,6 +66,17 @@ def test_writes_require_read_only_mode_off_and_confirmation():
     assert enforce_sql_safety("UPDATE records SET id = 1", False, True) is False
 
 
+def test_dml_target_supports_comments_and_qualified_identifiers():
+    assert main._get_dml_target('/* update */ UPDATE "records" SET value = 1') == (
+        None,
+        "records",
+    )
+    assert main._get_dml_target("DELETE FROM main.records WHERE id = 1") == (
+        "main",
+        "records",
+    )
+
+
 def test_sqlite_read_only_execution_blocks_writes_and_resets_connection(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'safety.db'}")
     try:
@@ -141,6 +152,13 @@ def test_execute_endpoint_enforces_read_only_and_confirmation(tmp_path):
         request.write_confirmed = True
         response = main.execute(request)
         assert response["rowcount"] == 1
+        assert response["post_write_table"] == {
+            "table_name": "records",
+            "columns": ["id", "value"],
+            "rows": [[1, "changed"]],
+            "row_count": 1,
+        }
+        assert response["post_write_table_error"] is None
 
         engine = create_engine(url)
         with engine.connect() as conn:
